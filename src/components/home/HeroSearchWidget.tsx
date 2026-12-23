@@ -17,6 +17,7 @@ import {
 import { TravelStyle, TravelerType } from '../../types/trip';
 import { POPULAR_SEARCH_DESTINATIONS, SearchDestinationItem } from '../../data/destinations';
 import { AuthUser } from '../../types/auth';
+import { getStoredAuthToken } from '@/src/services/authService';
 
 interface HeroSearchWidgetProps {
   onPlanTrip: (tripData: {
@@ -39,6 +40,26 @@ interface HeroSearchWidgetProps {
   onOpenLogin?: () => void;
 }
 
+interface ApiDestination {
+  id: number;
+  provider_place_id: string;
+  slug: string;
+  name: string;
+  formatted: string;
+  state: string;
+  country: string;
+  lat: number;
+  lon: number;
+}
+
+interface DestinationSearchResponse {
+  success: boolean;
+  destinations?: {
+    message?: string;
+    result?: ApiDestination[];
+  };
+}
+
 export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
   onPlanTrip,
   selectedDestinationPreset,
@@ -46,12 +67,14 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
   onOpenLogin,
 }) => {
   // Destination input & suggestions
-  const [destinationInput, setDestinationInput] = useState('Goa, India');
-  const [selectedDestination, setSelectedDestination] = useState<SearchDestinationItem | null>(
-    POPULAR_SEARCH_DESTINATIONS[0]
-  );
+  const [destinationInput, setDestinationInput] = useState('');
+  const [selectedDestination, setSelectedDestination] = useState<SearchDestinationItem | null>(null);
+  const [selectedApiDestination, setSelectedApiDestination] = useState<ApiDestination | null>(null);
   const [showDropdown, setShowDropdown] = useState(false);
-  const [dropdownCategory, setDropdownCategory] = useState<'all' | 'india' | 'international'>('india');
+  const [destinationResults, setDestinationResults] = useState<ApiDestination[]>([]);
+  const [isSearchingDestinations, setIsSearchingDestinations] = useState(false);
+  const [destinationSearchError, setDestinationSearchError] = useState('');
+  const [destinationSearchMessage, setDestinationSearchMessage] = useState('');
 
   // Dates & Duration
   const today = new Date();
@@ -78,22 +101,63 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
     }
   }, [selectedDestinationPreset]);
 
-  // Autocomplete filtering
-  const filteredDestinations = POPULAR_SEARCH_DESTINATIONS.filter((d) => {
-    if (dropdownCategory === 'india' && !d.isIndian) return false;
-    if (dropdownCategory === 'international' && d.isIndian) return false;
+  // Search destinations through the API instead of filtering the local presets.
+  useEffect(() => {
+    const query = destinationInput.trim();
+    if (!showDropdown || !query) {
+      setDestinationResults([]);
+      setIsSearchingDestinations(false);
+      setDestinationSearchError('');
+      setDestinationSearchMessage('');
+      return;
+    }
 
-    if (!destinationInput.trim()) return true;
-    const q = destinationInput.toLowerCase();
-    return (
-      d.name.toLowerCase().includes(q) ||
-      d.country.toLowerCase().includes(q) ||
-      d.region.toLowerCase().includes(q)
-    );
-  });
+    setIsSearchingDestinations(true);
+    setDestinationResults([]);
+    setDestinationSearchMessage('');
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(async () => {
+      setIsSearchingDestinations(true);
+      setDestinationSearchError('');
+
+      try {
+        const params = new URLSearchParams({ destination: query });
+        const token = getStoredAuthToken();
+        const response = await fetch(`http://localhost:4000/api/destination/getalldestination?${params.toString()}`, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+
+        if (!response.ok) {
+          throw new Error('Destination search is unavailable. Please try again.');
+        }
+
+        const data = (await response.json()) as DestinationSearchResponse;
+        const results = data.success ? data.destinations?.result ?? [] : [];
+        setDestinationResults(results);
+        setDestinationSearchMessage(results.length === 0 ? data.destinations?.message ?? '' : '');
+      } catch {
+        if (!controller.signal.aborted) {
+          setDestinationResults([]);
+          setDestinationSearchError('Could not search destinations. Please try again.');
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsSearchingDestinations(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [destinationInput, showDropdown]);
 
   const handleSelectFromList = (dest: SearchDestinationItem) => {
     setSelectedDestination(dest);
+    setSelectedApiDestination(null);
     setDestinationInput(`${dest.name}, ${dest.country}`);
     setShowDropdown(false);
     setCurrency(dest.currency);
@@ -104,6 +168,30 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
       const d1 = new Date(startDate);
       d1.setDate(d1.getDate() + dest.suggestedDays - 1);
       setEndDate(d1.toISOString().split('T')[0]);
+    }
+  };
+
+  const handleSelectApiDestination = (destination: ApiDestination) => {
+    const matchingPreset = POPULAR_SEARCH_DESTINATIONS.find((preset) => {
+      const presetName = preset.name.split(' (')[0].toLowerCase();
+      return presetName === destination.name.toLowerCase();
+    });
+
+    setSelectedApiDestination(destination);
+    setSelectedDestination(matchingPreset ?? null);
+    setDestinationInput(destination.formatted);
+    setShowDropdown(false);
+
+    if (matchingPreset) {
+      setCurrency(matchingPreset.currency);
+      setDaysCount(matchingPreset.suggestedDays);
+      setBudget(matchingPreset.avgDailyCost * matchingPreset.suggestedDays * travelersCount);
+
+      if (startDate) {
+        const end = new Date(startDate);
+        end.setDate(end.getDate() + matchingPreset.suggestedDays - 1);
+        setEndDate(end.toISOString().split('T')[0]);
+      }
     }
   };
 
@@ -140,9 +228,9 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
   const handleDurationClick = (days: number) => {
     setDaysCount(days);
     if (startDate) {
-      const d1 = new Date(startDate);
-      d1.setDate(d1.getDate() + days - 1);
-      setEndDate(d1.toISOString().split('T')[0]);
+      const end = new Date(startDate);
+      end.setDate(end.getDate() + days - 1);
+      setEndDate(end.toISOString().split('T')[0]);
     }
   };
 
@@ -154,7 +242,12 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
     let flag = '✈️';
     let coverImg = POPULAR_SEARCH_DESTINATIONS[0].image;
 
-    if (selectedDestination && destinationInput.includes(selectedDestination.name)) {
+    if (selectedApiDestination) {
+      destName = selectedApiDestination.name;
+      countryName = selectedApiDestination.country;
+      flag = selectedApiDestination.country.toLowerCase() === 'india' ? '🇮🇳' : '🗺️';
+      coverImg = selectedDestination?.image ?? coverImg;
+    } else if (selectedDestination && destinationInput.includes(selectedDestination.name)) {
       destName = selectedDestination.name;
       countryName = selectedDestination.country;
       flag = selectedDestination.flag;
@@ -195,18 +288,6 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
     { id: 'luxury', label: 'Heritage & Luxury', desc: 'Royal Havelis & Resorts', icon: Gem },
   ];
 
-  const popularChips = [
-    { name: 'Goa', country: 'India', flag: '🇮🇳' },
-    { name: 'Jaipur', country: 'India', flag: '🇮🇳' },
-    { name: 'Kerala', country: 'India', flag: '🇮🇳' },
-    { name: 'Varanasi', country: 'India', flag: '🇮🇳' },
-    { name: 'Ladakh', country: 'India', flag: '🇮🇳' },
-    { name: 'Manali', country: 'India', flag: '🇮🇳' },
-    { name: 'Udaipur', country: 'India', flag: '🇮🇳' },
-    { name: 'Rishikesh', country: 'India', flag: '🇮🇳' },
-    { name: 'Kyoto', country: 'Japan', flag: '🇯🇵' },
-    { name: 'Paris', country: 'France', flag: '🇫🇷' },
-  ];
 
   return (
     <section className="hero-section">
@@ -266,27 +347,7 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
             <div className="search-row-primary">
               {/* Destination Search */}
               <div className="search-field-destination">
-                <div className="search-field-header">
-                  <label className="search-field-label">
-                    Destination / City
-                  </label>
-                  <div className="search-region-tabs">
-                    <button
-                      type="button"
-                      onClick={() => setDropdownCategory('india')}
-                      className={`search-region-tab ${dropdownCategory === 'india' ? 'active-india' : ''}`}
-                    >
-                      India 🇮🇳
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDropdownCategory('international')}
-                      className={`search-region-tab ${dropdownCategory === 'international' ? 'active-intl' : ''}`}
-                    >
-                      International ✈️
-                    </button>
-                  </div>
-                </div>
+
 
                 <div className="search-input-wrapper">
                   <MapPin size={16} className="search-input-icon" />
@@ -297,6 +358,8 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
                     value={destinationInput}
                     onChange={(e) => {
                       setDestinationInput(e.target.value);
+                      setSelectedDestination(null);
+                      setSelectedApiDestination(null);
                       setShowDropdown(true);
                     }}
                     onFocus={() => setShowDropdown(true)}
@@ -304,81 +367,50 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
                   />
                 </div>
 
-                {/* Quick trending destination chips */}
-                <div className="search-chips-row">
-                  <span className="search-chips-label">Trending:</span>
-                  {popularChips.slice(0, 6).map((chip) => (
-                    <button
-                      key={chip.name}
-                      type="button"
-                      onClick={() => {
-                        const matched = POPULAR_SEARCH_DESTINATIONS.find((d) =>
-                          d.name.toLowerCase().includes(chip.name.toLowerCase())
-                        );
-                        if (matched) {
-                          handleSelectFromList(matched);
-                        } else {
-                          setDestinationInput(`${chip.name}, ${chip.country}`);
-                          if (chip.country === 'India') setCurrency('INR');
-                        }
-                      }}
-                      className="search-chip-btn"
-                    >
-                      {chip.flag} {chip.name}
-                    </button>
-                  ))}
-                </div>
 
                 {/* Autocomplete Dropdown */}
                 {showDropdown && (
                   <div className="search-dropdown">
-                    <div className="search-dropdown-filter-bar">
-                      <button
-                        type="button"
-                        onClick={() => setDropdownCategory('india')}
-                        className={`search-dropdown-filter-btn ${dropdownCategory === 'india' ? 'active' : ''}`}
-                      >
-                        🇮🇳 India ({POPULAR_SEARCH_DESTINATIONS.filter((d) => d.isIndian).length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDropdownCategory('international')}
-                        className={`search-dropdown-filter-btn ${dropdownCategory === 'international' ? 'active' : ''}`}
-                      >
-                        ✈️ International ({POPULAR_SEARCH_DESTINATIONS.filter((d) => !d.isIndian).length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDropdownCategory('all')}
-                        className={`search-dropdown-filter-btn ${dropdownCategory === 'all' ? 'active' : ''}`}
-                      >
-                        All
-                      </button>
-                    </div>
-
                     <div className="search-dropdown-list">
-                      {filteredDestinations.map((d) => (
+                      {destinationResults.map((destination) => (
                         <div
-                          key={d.id}
-                          onClick={() => handleSelectFromList(d)}
+                          key={destination.id}
+                          onClick={() => handleSelectApiDestination(destination)}
                           className="search-dropdown-item"
                         >
-                          <span className="search-dropdown-flag">{d.flag}</span>
+                          <span className="search-dropdown-flag">
+                            {destination.country.toLowerCase() === 'india' ? '🇮🇳' : '🗺️'}
+                          </span>
                           <div className="search-dropdown-info">
                             <span className="search-dropdown-name">
-                              {d.name}, {d.country}
+                              {destination.name}
                             </span>
                             <span className="search-dropdown-sub">
-                              {d.region} · {d.suggestedDays} days · ~{d.currency === 'INR' ? '₹' : '$'}{d.avgDailyCost.toLocaleString('en-IN')}/day
+                              {destination.formatted}
                             </span>
                           </div>
                         </div>
                       ))}
-                      {filteredDestinations.length === 0 && (
+                      {isSearchingDestinations && (
+                        <div className="search-dropdown-custom">Searching destinations…</div>
+                      )}
+                      {!isSearchingDestinations && destinationSearchError && (
+                        <div className="search-dropdown-custom" role="status">
+                          {destinationSearchError}
+                        </div>
+                      )}
+                      {!isSearchingDestinations && !destinationSearchError && destinationResults.length === 0 && destinationInput.trim() && (
                         <div
-                          onClick={() => setShowDropdown(false)}
+                          onClick={() => {
+                            setSelectedDestination(null);
+                            setSelectedApiDestination(null);
+                            setShowDropdown(false);
+                          }}
                           className="search-dropdown-custom"
                         >
+                          {destinationSearchMessage && (
+                            <span role="status">{destinationSearchMessage} </span>
+                          )}
                           Use custom destination: <strong>"{destinationInput}"</strong>
                         </div>
                       )}
@@ -432,14 +464,14 @@ export const HeroSearchWidget: React.FC<HeroSearchWidgetProps> = ({
                   </span>
                 </div>
                 <div className="search-duration-pills">
-                  {[3, 4, 5, 7, 10].map((d) => (
+                  {[3, 4, 5, 7, 10].map((days) => (
                     <button
-                      key={d}
+                      key={days}
                       type="button"
-                      onClick={() => handleDurationClick(d)}
-                      className={`search-duration-btn ${daysCount === d ? 'active' : ''}`}
+                      onClick={() => handleDurationClick(days)}
+                      className={`search-duration-btn ${daysCount === days ? 'active' : ''}`}
                     >
-                      {d}d
+                      {days}d
                     </button>
                   ))}
                 </div>
