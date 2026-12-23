@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 
-const THEME_STORAGE_KEY = 'wanderkanban_theme';
+const THEME_STORAGE_KEY = 'totoguider_theme';
 
 export function useTheme() {
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {

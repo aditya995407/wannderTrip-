@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import './css/app.css';
-import { Navbar, ActiveView } from './components/layout';
+import { Navbar, Sidebar, ActiveView } from './components/layout';
 import { HomePage } from './components/home';
 import { KanbanBoard } from './components/kanban';
 import { TimelineView, BudgetTrackerView, PackingChecklistView } from './components/views';
@@ -9,6 +9,9 @@ import { ActivityModal, EditDayModal, TripSettingsModal, ExportModal } from './c
 
 import { useTheme, useAuthSession, useTripManager } from './hooks';
 import { ActivityItem, DayColumn } from './types/trip';
+
+const PROTECTED_VIEWS: ActiveView[] = ['kanban', 'timeline', 'budget', 'packing'];
+const SIDEBAR_STORAGE_KEY = 'totoguider_sidebar_collapsed';
 
 export default function App() {
   // Theme management (Dark / Light)
@@ -46,6 +49,28 @@ export default function App() {
   // Active navigation view (default: 'home')
   const [activeView, setActiveView] = useState<ActiveView>('home');
 
+  // Left Sidebar expand/collapse state (persisted) & mobile drawer state
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
+
+  const handleToggleSidebar = () => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
   // Modal Dialog UI state
   const [isActivityModalOpen, setIsActivityModalOpen] = useState<boolean>(false);
   const [editingActivity, setEditingActivity] = useState<ActivityItem | null>(null);
@@ -76,34 +101,66 @@ export default function App() {
     setIsEditDayModalOpen(true);
   };
 
+  // Enforce authentication before entering any protected planning view
+  const handleViewChange = (view: ActiveView) => {
+    if (!authUser && PROTECTED_VIEWS.includes(view)) {
+      setActiveView('login');
+      return;
+    }
+    setActiveView(view);
+  };
+
+  const handleSignOut = () => {
+    handleLogout();
+    setActiveView('home');
+  };
+
   // Home Page Trip Creation
   const handlePlanTrip = (tripData: any) => {
+    if (!authUser) {
+      setActiveView('login');
+      return;
+    }
     planTripFromHome(tripData);
     setActiveView('kanban');
   };
 
   return (
     <div className="app-root">
-      {/* Top Bar Navigation */}
-      <Navbar
+      {/* Left Collapsible Sidebar */}
+      <Sidebar
         currentTrip={currentTrip}
         allTrips={allTrips}
         activeView={activeView}
-        onViewChange={setActiveView}
+        onViewChange={handleViewChange}
         onSelectTrip={selectTrip}
-        onOpenNewTrip={() => setActiveView('home')}
         onOpenTripSettings={() => setIsTripSettingsOpen(true)}
         onOpenExportModal={() => setIsExportModalOpen(true)}
         isDarkMode={isDarkMode}
         onToggleTheme={toggleTheme}
         authUser={authUser}
         onOpenLogin={() => setActiveView('login')}
-        onLogout={handleLogout}
+        onLogout={handleSignOut}
+        isCollapsed={isSidebarCollapsed}
+        onToggleCollapse={handleToggleSidebar}
+        isMobileOpen={isMobileSidebarOpen}
+        onCloseMobile={() => setIsMobileSidebarOpen(false)}
       />
 
-      {/* Main View Area */}
-      <main className="app-main">
-        {activeView === 'login' ? (
+      <div className="app-content">
+        {/* Contextual Top Bar */}
+        <Navbar
+          activeView={activeView}
+          showTripTabs={Boolean(
+            authUser && currentTrip && PROTECTED_VIEWS.includes(activeView)
+          )}
+          onViewChange={handleViewChange}
+          onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+        />
+
+        {/* Main View Area */}
+        <main className="app-main">
+        {activeView === 'login' || (!authUser && PROTECTED_VIEWS.includes(activeView)) ? (
           <LoginPage
             onLoginSuccess={(user, token) => {
               handleLoginSuccess(user, token);
@@ -116,6 +173,10 @@ export default function App() {
             onPlanTrip={handlePlanTrip}
             savedTrips={allTrips}
             onSelectSavedTrip={(tripId) => {
+              if (!authUser) {
+                setActiveView('login');
+                return;
+              }
               selectTrip(tripId);
               setActiveView('kanban');
             }}
@@ -126,12 +187,12 @@ export default function App() {
           <div className="app-empty-state">
             <div className="app-empty-card">
               <h2>No active trips found</h2>
-              <p>Search a destination on the home page to create your Kanban itinerary.</p>
+              <p>Search a destination on Plan Trip to create your Guider itinerary.</p>
               <button
                 onClick={() => setActiveView('home')}
                 className="app-empty-btn"
               >
-                Go to Home & Plan Trip
+                Go to Plan Trip
               </button>
             </div>
           </div>
@@ -143,6 +204,7 @@ export default function App() {
                 columns={currentColumns}
                 activities={currentActivities}
                 onAddActivity={handleOpenAddActivity}
+                onQuickSaveActivity={saveActivity}
                 onEditActivity={handleOpenEditActivity}
                 onDeleteActivity={deleteActivity}
                 onToggleActivityStatus={toggleActivityStatus}
@@ -185,7 +247,8 @@ export default function App() {
             )}
           </>
         )}
-      </main>
+        </main>
+      </div>
 
       {/* Activity Creation & Editing Modal */}
       <ActivityModal

@@ -7,7 +7,7 @@ export const HowItWorksSection: React.FC = () => {
       <div className="how-it-works-container">
         <div className="how-it-works-header">
           <h2 className="how-it-works-title">
-            How WanderKanban Works
+            How TotoGuider Works
           </h2>
           <p className="how-it-works-desc">
             Visual, flexible trip planning designed to keep every day organized without feeling rigid.

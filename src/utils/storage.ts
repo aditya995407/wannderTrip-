@@ -3,12 +3,12 @@ import { CURATED_DESTINATIONS } from '../data/destinations';
 import { createInitialPackingList } from '../data/packing';
 
 const STORAGE_KEYS = {
-  TRIPS: 'wanderkanban_trips',
-  ACTIVE_TRIP_ID: 'wanderkanban_active_trip_id',
-  COLUMNS: 'wanderkanban_columns',
-  ACTIVITIES: 'wanderkanban_activities',
-  PACKING: 'wanderkanban_packing',
-  HAS_ONBOARDED: 'wanderkanban_has_onboarded',
+  TRIPS: 'totoguider_trips',
+  ACTIVE_TRIP_ID: 'totoguider_active_trip_id',
+  COLUMNS: 'totoguider_columns',
+  ACTIVITIES: 'totoguider_activities',
+  PACKING: 'totoguider_packing',
+  HAS_ONBOARDED: 'totoguider_has_onboarded',
 };
 
 // Seed initial trip if none exists

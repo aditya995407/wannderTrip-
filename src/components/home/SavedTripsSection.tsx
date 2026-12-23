@@ -58,7 +58,7 @@ export const SavedTripsSection: React.FC<SavedTripsSectionProps> = ({
               </div>
 
               <div className="saved-trip-footer">
-                <span>Open Kanban Board</span>
+                <span>Open Guider Board</span>
                 <ChevronRight size={16} className="saved-trip-chevron" />
               </div>
             </div>

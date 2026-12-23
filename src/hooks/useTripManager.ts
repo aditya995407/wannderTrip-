@@ -129,20 +129,24 @@ export function useTripManager() {
     activityData: Omit<ActivityItem, 'id' | 'order'> & { id?: string }
   ) => {
     if (activityData.id) {
-      const updated = allActivities.map((a) =>
-        a.id === activityData.id ? { ...a, ...activityData } : a
-      );
-      setAllActivities(updated);
-      saveActivitiesToStorage(updated);
+      setAllActivities((prev) => {
+        const updated = prev.map((a) =>
+          a.id === activityData.id ? { ...a, ...activityData } : a
+        );
+        saveActivitiesToStorage(updated);
+        return updated;
+      });
     } else {
       const newAct: ActivityItem = {
         ...activityData,
-        id: `act-${currentTrip?.id || 'gen'}-${Date.now()}`,
+        id: `act-${currentTrip?.id || 'gen'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         order: 999,
       };
-      const updated = [...allActivities, newAct];
-      setAllActivities(updated);
-      saveActivitiesToStorage(updated);
+      setAllActivities((prev) => {
+        const updated = [...prev, newAct];
+        saveActivitiesToStorage(updated);
+        return updated;
+      });
     }
   };
 

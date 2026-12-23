@@ -4,16 +4,30 @@
  */
 
 import { AuthUser, BackendAuthResponse } from '../types/auth';
+import { buildApiUrl } from '../utils/api';
 
-const STORAGE_KEY_USER = 'wanderkanban_auth_user';
-const STORAGE_KEY_TOKEN = 'wanderkanban_auth_token';
-const STORAGE_KEY_BACKEND_URL = 'wanderkanban_backend_url';
-const STORAGE_KEY_GOOGLE_CLIENT_ID = 'wanderkanban_google_client_id';
+const STORAGE_KEY_USER = 'totoguider_auth_user';
+const STORAGE_KEY_TOKEN = 'totoguider_auth_token';
+const STORAGE_KEY_BACKEND_URL = 'totoguider_backend_url';
+const STORAGE_KEY_GOOGLE_CLIENT_ID = 'totoguider_google_client_id';
 
-export const DEFAULT_BACKEND_URL = 'http://localhost:4000/api/auth/google';
-export const DEFAULT_GOOGLE_CLIENT_ID =
-  (import.meta.env.VITE_GOOGLE_CLIENT_ID as string) ||
-  '967712469632-devsample.apps.googleusercontent.com';
+export const DEFAULT_BACKEND_URL = buildApiUrl('/api/auth/google');
+const FALLBACK_GOOGLE_CLIENT_ID =
+  '890127087063-jhof00chuhtl4tq94ofvji2j1spd4mj6.apps.googleusercontent.com';
+
+function isValidGoogleClientId(value: string | undefined | null): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return (
+    trimmed.endsWith('.apps.googleusercontent.com') &&
+    !trimmed.includes('devsample.apps.googleusercontent.com')
+  );
+}
+
+const envGoogleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+export const DEFAULT_GOOGLE_CLIENT_ID = isValidGoogleClientId(envGoogleClientId)
+  ? envGoogleClientId.trim()
+  : FALLBACK_GOOGLE_CLIENT_ID;
 
 // --- Session Persistence ---
 
@@ -63,7 +77,12 @@ export function setBackendApiUrl(url: string): void {
 
 export function getGoogleClientId(): string {
   const saved = localStorage.getItem(STORAGE_KEY_GOOGLE_CLIENT_ID);
-  if (saved && saved.trim()) return saved.trim();
+  if (saved && saved.trim()) {
+    if (isValidGoogleClientId(saved)) {
+      return saved.trim();
+    }
+    localStorage.removeItem(STORAGE_KEY_GOOGLE_CLIENT_ID);
+  }
   return DEFAULT_GOOGLE_CLIENT_ID;
 }
 
@@ -75,12 +94,65 @@ export function setGoogleClientId(id: string): void {
   }
 }
 
+// --- Google ID Token Fallback Decoder ---
+
+interface GoogleIdTokenPayload {
+  sub?: string;
+  name?: string;
+  email?: string;
+  picture?: string;
+  iss?: string;
+  aud?: string;
+  exp?: number;
+}
+
+function decodeGoogleIdToken(credential: string): AuthUser | null {
+  try {
+    const parts = credential.split('.');
+    if (parts.length !== 3) return null;
+
+    const base64Url = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+    const json = decodeURIComponent(
+      atob(padded)
+        .split('')
+        .map((c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'))
+        .join('')
+    );
+    const payload = JSON.parse(json) as GoogleIdTokenPayload;
+
+    const validIss =
+      payload.iss === 'https://accounts.google.com' ||
+      payload.iss === 'accounts.google.com';
+    const expectedAud = getGoogleClientId();
+    const validAud = !expectedAud || payload.aud === expectedAud;
+    const notExpired = !payload.exp || payload.exp * 1000 > Date.now();
+
+    if (!validIss || !validAud || !notExpired || !payload.sub || !payload.email) {
+      return null;
+    }
+
+    return {
+      id: payload.sub,
+      google_id: payload.sub,
+      name: payload.name || payload.email.split('@')[0] || 'Traveler',
+      email: payload.email,
+      picture:
+        payload.picture ||
+        'https://lh3.googleusercontent.com/a/default-user=s96-c',
+    };
+  } catch {
+    return null;
+  }
+}
+
 // --- API Request ---
 
 /**
  * Authenticates with user's backend server using Google credential (ID Token):
- * POST http://localhost:4000/api/auth/google
+ * POST <API_BASE_URL>/api/auth/google
  * Body: { "credential": "<token_id>" }
+ * If the external backend is offline/unconfigured, falls back to the Google ID token claims.
  */
 export async function authenticateWithGoogleCredential(
   credential: string,
@@ -88,18 +160,38 @@ export async function authenticateWithGoogleCredential(
 ): Promise<{ user: AuthUser; token: string }> {
   const url = targetUrl || getBackendApiUrl();
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({ credential }),
-  });
+  let response: Response | null = null;
+  let backendUnavailable = false;
 
-  if (!response.ok) {
-    const errorBody = await response.text();
-    let msg = `Backend responded with HTTP ${response.status}: ${response.statusText}`;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ credential }),
+    });
+
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      backendUnavailable = true;
+    }
+  } catch {
+    backendUnavailable = true;
+  }
+
+  if (backendUnavailable) {
+    const fallbackUser = decodeGoogleIdToken(credential);
+    if (fallbackUser) {
+      saveAuthSession(fallbackUser, credential);
+      return { user: fallbackUser, token: credential };
+    }
+    throw new Error('Authentication server is currently unavailable.');
+  }
+
+  if (!response!.ok) {
+    const errorBody = await response!.text();
+    let msg = `Backend responded with HTTP ${response!.status}: ${response!.statusText}`;
     try {
       const parsed = JSON.parse(errorBody);
       if (parsed.message) msg = parsed.message;
@@ -110,7 +202,7 @@ export async function authenticateWithGoogleCredential(
     throw new Error(msg);
   }
 
-  const data: BackendAuthResponse = await response.json();
+  const data: BackendAuthResponse = await response!.json();
 
   if (!data || data.success === false) {
     throw new Error(data?.message || 'Authentication failed on backend server.');

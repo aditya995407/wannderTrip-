@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import '../../css/kanban/kanbanBoard.css';
 import {
   Plus,
@@ -8,9 +8,12 @@ import {
   Trash2,
   Edit2,
   Compass,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { ActivityItem, DayColumn, Trip } from '../../types/trip';
 import { KanbanCard } from './KanbanCard';
+import { AddPlaceModal } from '../modals';
 import { formatCurrency, formatDateDisplay } from '../../utils/formatters';
 
 interface KanbanBoardProps {
@@ -18,6 +21,7 @@ interface KanbanBoardProps {
   columns: DayColumn[];
   activities: ActivityItem[];
   onAddActivity: (columnId: string) => void;
+  onQuickSaveActivity: (activity: Omit<ActivityItem, 'id' | 'order'>) => void;
   onEditActivity: (activity: ActivityItem) => void;
   onDeleteActivity: (activityId: string) => void;
   onToggleActivityStatus: (activityId: string) => void;
@@ -33,6 +37,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   columns,
   activities,
   onAddActivity,
+  onQuickSaveActivity,
   onEditActivity,
   onDeleteActivity,
   onToggleActivityStatus,
@@ -42,66 +47,193 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   onDeleteDay,
   onQuickAddIdea,
 }) => {
-  // Search & Filtering
-  const [searchQuery, setSearchQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [isAddPlaceOpen, setIsAddPlaceOpen] = useState(false);
   const [quickIdeaText, setQuickIdeaText] = useState('');
+
+  // Horizontal board navigation (no visible scrollbar)
+  const boardScrollRef = useRef<HTMLDivElement>(null);
+  const [navState, setNavState] = useState<{
+    canGoBack: boolean;
+    canGoForward: boolean;
+    backLabel: string;
+    forwardLabel: string;
+  }>({
+    canGoBack: false,
+    canGoForward: false,
+    backLabel: 'Ideas',
+    forwardLabel: 'Next Day',
+  });
+
+  const getColumnElements = useCallback((): HTMLElement[] => {
+    const container = boardScrollRef.current;
+    if (!container) return [];
+    return Array.from(
+      container.querySelectorAll<HTMLElement>('[data-col-label]')
+    );
+  }, []);
+
+  const updateNavState = useCallback(() => {
+    const container = boardScrollRef.current;
+    if (!container) return;
+
+    const maxScrollLeft = Math.max(
+      0,
+      container.scrollWidth - container.clientWidth
+    );
+    const currentLeft = container.scrollLeft;
+    const canGoBack = currentLeft > 8;
+    const canGoForward = currentLeft < maxScrollLeft - 8;
+
+    const colEls = getColumnElements();
+    const containerRect = container.getBoundingClientRect();
+
+    let backLabel = 'Back';
+    for (let i = colEls.length - 1; i >= 0; i--) {
+      const rect = colEls[i].getBoundingClientRect();
+      if (rect.left < containerRect.left - 8) {
+        backLabel = colEls[i].dataset.colLabel || 'Back';
+        break;
+      }
+    }
+
+    let forwardLabel = 'Forward';
+    for (let i = 0; i < colEls.length; i++) {
+      const rect = colEls[i].getBoundingClientRect();
+      if (rect.right > containerRect.right + 8) {
+        forwardLabel = colEls[i].dataset.colLabel || 'Forward';
+        break;
+      }
+    }
+
+    setNavState({
+      canGoBack,
+      canGoForward,
+      backLabel,
+      forwardLabel,
+    });
+  }, [getColumnElements]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(updateNavState, 220);
+    window.addEventListener('resize', updateNavState);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', updateNavState);
+    };
+  }, [updateNavState, columns.length, isAddPlaceOpen]);
+
+  const handleNavigateBoard = (direction: 'prev' | 'next') => {
+    const container = boardScrollRef.current;
+    if (!container) return;
+    const colEls = getColumnElements();
+    if (colEls.length === 0) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const prefersReduced =
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = prefersReduced ? 'auto' : 'smooth';
+
+    let targetEl: HTMLElement | null = null;
+    if (direction === 'prev') {
+      for (let i = colEls.length - 1; i >= 0; i--) {
+        if (colEls[i].getBoundingClientRect().left < containerRect.left - 8) {
+          targetEl = colEls[i];
+          break;
+        }
+      }
+      if (!targetEl) {
+        container.scrollTo({ left: 0, behavior });
+        return;
+      }
+      const delta = targetEl.getBoundingClientRect().left - containerRect.left;
+      const paddingOffset = 24;
+      container.scrollTo({
+        left: Math.max(0, container.scrollLeft + delta - paddingOffset),
+        behavior,
+      });
+    } else {
+      for (let i = 0; i < colEls.length; i++) {
+        if (colEls[i].getBoundingClientRect().right > containerRect.right + 8) {
+          targetEl = colEls[i];
+          break;
+        }
+      }
+      if (!targetEl) return;
+      const delta = targetEl.getBoundingClientRect().right - containerRect.right;
+      const paddingOffset = 24;
+      container.scrollTo({
+        left: container.scrollLeft + delta + paddingOffset,
+        behavior,
+      });
+    }
+  };
 
   // Drag and Drop active target column
   const [dragOverColId, setDragOverColId] = useState<string | null>(null);
 
   // Drag handlers
   const handleDragStart = (e: React.DragEvent, activityId: string, sourceColId: string) => {
-    e.dataTransfer.setData('text/plain', JSON.stringify({ activityId, sourceColId }));
+    const payload = JSON.stringify({ type: 'card', activityId, sourceColId });
+    e.dataTransfer.setData('text/plain', payload);
     e.dataTransfer.effectAllowed = 'move';
   };
 
   const handleDragOver = (e: React.DragEvent, colId: string) => {
     e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
+    const isSuggested = e.dataTransfer.types.includes('application/x-totoguider-place');
+    e.dataTransfer.dropEffect = isSuggested ? 'copy' : 'move';
     if (dragOverColId !== colId) {
       setDragOverColId(colId);
     }
   };
 
   const handleDragLeave = (e: React.DragEvent, colId: string) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node)) {
+      return;
+    }
     if (dragOverColId === colId) {
       setDragOverColId(null);
     }
   };
 
+  const scrollColumnToBottom = (colId: string) => {
+    const container = boardScrollRef.current;
+    if (!container) return;
+    window.setTimeout(() => {
+      const colCards = container.querySelector<HTMLElement>(
+        `[data-col-id="${colId}"] .kanban-col-cards`
+      );
+      if (colCards) {
+        colCards.scrollTo({ top: colCards.scrollHeight, behavior: 'smooth' });
+      }
+    }, 60);
+  };
+
   const handleDrop = (e: React.DragEvent, targetColId: string) => {
     e.preventDefault();
+    e.stopPropagation();
     setDragOverColId(null);
     try {
-      const data = JSON.parse(e.dataTransfer.getData('text/plain'));
-      if (data && data.activityId) {
+      const raw =
+        e.dataTransfer.getData('application/x-totoguider-place') ||
+        e.dataTransfer.getData('text/plain');
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (data && data.type === 'suggested' && data.activity) {
+        onQuickSaveActivity({
+          ...data.activity,
+          columnId: targetColId,
+        });
+        scrollColumnToBottom(targetColId);
+      } else if (data && data.activityId) {
         onMoveActivity(data.activityId, targetColId);
+        scrollColumnToBottom(targetColId);
       }
     } catch (err) {
       console.error('Drop parse error:', err);
     }
   };
-
-  // Filter activities
-  const filteredActivities = activities.filter((act) => {
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const match =
-        act.title.toLowerCase().includes(q) ||
-        (act.notes && act.notes.toLowerCase().includes(q)) ||
-        (act.locationName && act.locationName.toLowerCase().includes(q));
-      if (!match) return false;
-    }
-    if (categoryFilter !== 'all' && act.category !== categoryFilter) {
-      return false;
-    }
-    if (statusFilter !== 'all' && act.status !== statusFilter) {
-      return false;
-    }
-    return true;
-  });
 
   // Calculate budget statistics
   const totalPlannedSpend = activities.reduce((sum, a) => sum + (a.cost || 0), 0);
@@ -109,10 +241,10 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   const remainingBudget = trip.budget - totalPlannedSpend;
 
   // Group activities by column
-  const backlogActivities = filteredActivities.filter((a) => a.columnId === 'backlog');
+  const backlogActivities = activities.filter((a) => a.columnId === 'backlog');
 
   const getColActivities = (colId: string) => {
-    return filteredActivities.filter((a) => a.columnId === colId);
+    return activities.filter((a) => a.columnId === colId);
   };
 
   const getColTotalCost = (colId: string) => {
@@ -133,7 +265,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
       <div className="kanban-banner">
         <div className="kanban-banner-inner">
           {/* Trip Info */}
-          <div>
+          <div className="kanban-trip-info">
             <div className="kanban-trip-meta">
               <span className="kanban-trip-meta-bold">{trip.flag} {trip.destination}, {trip.country}</span>
               <span aria-hidden="true">·</span>
@@ -150,6 +282,56 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             <h1 className="kanban-trip-title">
               {trip.title}
             </h1>
+          </div>
+
+          {/* Center Controls: Search & Add Places + Day Navigation */}
+          <div className="kanban-banner-controls">
+            <button
+              type="button"
+              onClick={() => setIsAddPlaceOpen((prev) => !prev)}
+              aria-expanded={isAddPlaceOpen}
+              className={`kanban-add-place-trigger ${isAddPlaceOpen ? 'active' : ''}`}
+            >
+              <Search size={15} aria-hidden="true" />
+              <span>{isAddPlaceOpen ? 'Close Places Panel' : 'Search & Add Places'}</span>
+            </button>
+
+            {(navState.canGoBack || navState.canGoForward) && (
+              <div className="kanban-day-nav" aria-label="Move between days">
+                <button
+                  type="button"
+                  onClick={() => handleNavigateBoard('prev')}
+                  disabled={!navState.canGoBack}
+                  className="kanban-nav-btn"
+                  title={
+                    navState.canGoBack
+                      ? `Back to ${navState.backLabel}`
+                      : 'Already at the start'
+                  }
+                >
+                  <ChevronLeft size={15} aria-hidden="true" />
+                  <span>
+                    {navState.canGoBack ? navState.backLabel : 'Start'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNavigateBoard('next')}
+                  disabled={!navState.canGoForward}
+                  className="kanban-nav-btn"
+                  title={
+                    navState.canGoForward
+                      ? `Move to ${navState.forwardLabel}`
+                      : 'Already at the last day'
+                  }
+                >
+                  <span>
+                    {navState.canGoForward ? navState.forwardLabel : 'End'}
+                  </span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Budget Metric Box */}
@@ -187,89 +369,20 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             </div>
           </div>
         </div>
-
-        {/* Filter Controls Bar */}
-        <div className="kanban-filter-bar">
-          <div className="kanban-filter-controls">
-            {/* Search */}
-            <div className="kanban-search-wrapper">
-              <Search size={14} className="kanban-search-icon" />
-              <input
-                type="text"
-                placeholder="Search activities or places..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="kanban-search-input"
-              />
-            </div>
-
-            {/* Category Filter */}
-            <select
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="kanban-filter-select"
-            >
-              <option value="all">All Categories</option>
-              <option value="sightseeing">Sightseeing</option>
-              <option value="dining">Dining & Drinks</option>
-              <option value="culture">Culture & Art</option>
-              <option value="outdoor">Outdoor & Nature</option>
-              <option value="transport">Transport</option>
-              <option value="stay">Accommodation</option>
-              <option value="relaxation">Wellness</option>
-              <option value="shopping">Shopping</option>
-            </select>
-
-            {/* Status Filter */}
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="kanban-filter-select"
-            >
-              <option value="all">All Statuses</option>
-              <option value="planned">Planned</option>
-              <option value="booked">Booked / Confirmed</option>
-              <option value="completed">Completed</option>
-            </select>
-
-            {(searchQuery || categoryFilter !== 'all' || statusFilter !== 'all') && (
-              <button
-                onClick={() => {
-                  setSearchQuery('');
-                  setCategoryFilter('all');
-                  setStatusFilter('all');
-                }}
-                className="kanban-reset-filters"
-              >
-                Reset filters
-              </button>
-            )}
-          </div>
-
-          <div className="kanban-filter-actions">
-            <button
-              onClick={() => onAddActivity('backlog')}
-              className="kanban-filter-btn-secondary"
-            >
-              <Plus size={14} />
-              <span>Add to Backlog</span>
-            </button>
-            <button
-              onClick={onAddDay}
-              className="kanban-filter-btn-primary"
-            >
-              <Plus size={14} />
-              <span>Add Day Column</span>
-            </button>
-          </div>
-        </div>
       </div>
 
-      {/* Main Horizontal Scrolling Kanban Board */}
-      <div className="kanban-board-scroll-area">
+      {/* Main Workspace: Board (button-navigated, no horizontal scrollbar) + Slide-out Places Panel */}
+      <div className="kanban-workspace">
+        <div
+          ref={boardScrollRef}
+          onScroll={updateNavState}
+          className="kanban-board-scroll-area"
+        >
         <div className="kanban-board-row">
           {/* COLUMN 0: TRIP IDEAS & BACKLOG */}
           <div
+            data-col-label="Ideas"
+            data-col-id="backlog"
             onDragOver={(e) => handleDragOver(e, 'backlog')}
             onDragLeave={(e) => handleDragLeave(e, 'backlog')}
             onDrop={(e) => handleDrop(e, 'backlog')}
@@ -355,6 +468,8 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             return (
               <div
                 key={column.id}
+                data-col-label={`Day ${column.dayIndex}`}
+                data-col-id={column.id}
                 onDragOver={(e) => handleDragOver(e, column.id)}
                 onDragLeave={(e) => handleDragLeave(e, column.id)}
                 onDrop={(e) => handleDrop(e, column.id)}
@@ -429,7 +544,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                       <Calendar size={24} className="kanban-col-empty-icon" />
                       <p className="kanban-col-empty-text">No scheduled activities</p>
                       <p className="kanban-col-empty-sub">
-                        Click '+ Add Activity' below to browse recommendations or add your own!
+                        Use &lsquo;Search &amp; Add Places&rsquo; above to add activities to this day.
                       </p>
                     </div>
                   ) : (
@@ -448,23 +563,12 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                     ))
                   )}
                 </div>
-
-                {/* Bottom Add Activity button in this column */}
-                <div className="kanban-col-footer">
-                  <button
-                    onClick={() => onAddActivity(column.id)}
-                    className="kanban-col-add-btn"
-                  >
-                    <Plus size={14} />
-                    <span>Add Activity to Day {column.dayIndex}</span>
-                  </button>
-                </div>
               </div>
             );
           })}
 
           {/* ADD DAY COLUMN BUTTON */}
-          <div className="kanban-add-day-card">
+          <div className="kanban-add-day-card" data-col-label="Add Day">
             <button
               onClick={onAddDay}
               className="kanban-add-day-card-btn"
@@ -477,6 +581,16 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             </button>
           </div>
         </div>
+      </div>
+
+      <AddPlaceModal
+        isOpen={isAddPlaceOpen}
+        onClose={() => setIsAddPlaceOpen(false)}
+        trip={trip}
+        columns={columns}
+        existingActivities={activities}
+        onAddActivity={onQuickSaveActivity}
+      />
       </div>
     </div>
   );

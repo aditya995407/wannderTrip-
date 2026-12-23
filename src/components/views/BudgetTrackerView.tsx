@@ -196,7 +196,7 @@ export const BudgetTrackerView: React.FC<BudgetTrackerViewProps> = ({
                 ))}
               {categoriesWithCosts.every((c) => c.total === 0) && (
                 <p className="text-xs text-slate-400 dark:text-slate-500 py-4 text-center">
-                  No costs recorded yet. Add costs to your activities in the Kanban board.
+                  No costs recorded yet. Add costs to your activities in the Guider board.
                 </p>
               )}
             </div>
